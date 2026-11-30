@@ -1581,14 +1581,14 @@ func splitOutboundMessageContent(msg bus.OutboundMessage, maxLen int) []string {
 // sendWithRetry sends a message through the channel with rate limiting and
 // retry logic. It classifies errors to determine the retry strategy:
 //   - ErrNotRunning / ErrSendFailed: permanent, no retry
-//   - ErrRateLimit: fixed delay retry
+//   - ErrRateLimit: platform-provided delay, or a fixed fallback delay
 //   - ErrTemporary / unknown: exponential backoff retry
 func (m *Manager) sendWithRetry(
 	ctx context.Context,
 	name string,
 	w *channelWorker,
 	msg bus.OutboundMessage,
-) ([]string, bool) {
+) ([]string, error) {
 	// Rate limit: wait for token
 	if err := w.limiter.Wait(ctx); err != nil {
 		// ctx canceled, shutting down
@@ -1603,13 +1603,13 @@ func (m *Manager) sendWithRetry(
 				Error:            err.Error(),
 			},
 		)
-		return nil, false
+		return nil, err
 	}
 
 	// Pre-send: stop typing and try to edit placeholder
 	if msgIDs, handled := m.preSend(ctx, name, msg, w.ch); handled {
 		m.publishOutboundSent(name, msg, msgIDs)
-		return msgIDs, true
+		return msgIDs, nil
 	}
 
 	var lastErr error
@@ -1618,7 +1618,7 @@ func (m *Manager) sendWithRetry(
 		msgIDs, lastErr = w.ch.Send(ctx, msg)
 		if lastErr == nil {
 			m.publishOutboundSent(name, msg, msgIDs)
-			return msgIDs, true
+			return msgIDs, nil
 		}
 
 		// Permanent failures — don't retry
@@ -1631,13 +1631,14 @@ func (m *Manager) sendWithRetry(
 			break
 		}
 
-		// Rate limit error — fixed delay
+		// Respect the platform's flood-control deadline instead of retrying
+		// before the server permits another attempt.
 		if errors.Is(lastErr, ErrRateLimit) {
 			select {
-			case <-time.After(rateLimitDelay):
+			case <-time.After(platformRetryDelay(lastErr)):
 				continue
 			case <-ctx.Done():
-				return nil, false
+				return nil, ctx.Err()
 			}
 		}
 
@@ -1646,7 +1647,7 @@ func (m *Manager) sendWithRetry(
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
-			return nil, false
+			return nil, ctx.Err()
 		}
 	}
 
@@ -1659,7 +1660,15 @@ func (m *Manager) sendWithRetry(
 	})
 	m.publishOutboundFailed(name, msg, lastErr, false)
 
-	return nil, false
+	return nil, lastErr
+}
+
+func platformRetryDelay(err error) time.Duration {
+	var retryAfter RetryAfterError
+	if errors.As(err, &retryAfter) {
+		return max(0, retryAfter.RetryAfter())
+	}
+	return rateLimitDelay
 }
 
 func dispatchLoop[M any](
@@ -1826,10 +1835,10 @@ func (m *Manager) sendMediaWithRetry(
 			break
 		}
 
-		// Rate limit error — fixed delay
+		// Respect server-provided flood-control delays for media as well.
 		if errors.Is(lastErr, ErrRateLimit) {
 			select {
-			case <-time.After(rateLimitDelay):
+			case <-time.After(platformRetryDelay(lastErr)):
 				continue
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -2100,13 +2109,17 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 		for _, chunk := range chunks {
 			chunkMsg := msg
 			chunkMsg.Content = chunk
-			m.sendWithRetry(ctx, channelName, w, chunkMsg)
+			if _, err := m.sendWithRetry(ctx, channelName, w, chunkMsg); err != nil {
+				return err
+			}
 		}
 	} else {
 		if len(chunks) == 1 {
 			msg.Content = chunks[0]
 		}
-		m.sendWithRetry(ctx, channelName, w, msg)
+		if _, err := m.sendWithRetry(ctx, channelName, w, msg); err != nil {
+			return err
+		}
 	}
 	return nil
 }
