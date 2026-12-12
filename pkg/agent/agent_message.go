@@ -108,6 +108,10 @@ func (al *AgentLoop) prepareInboundMessageForAgent(
 ) bus.InboundMessage {
 	msg = bus.NormalizeInboundMessage(msg)
 
+	if archive := al.paperless.Load(); archive != nil {
+		msg.Content = archive.WithAttachmentContext(msg)
+	}
+
 	var hadAudio bool
 	msg, hadAudio = al.transcribeAudioInMessage(ctx, msg)
 

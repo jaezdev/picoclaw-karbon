@@ -572,6 +572,16 @@
     "host": "localhost",
     "port": 18790,
     "hot_reload": false,
-    "log_level": "fatal"
+    "log_level": "fatal",
+    "ingress_notify": {
+      "_comment": "Opt-in. Sends a plain-text Spanish notice to chat_id on 'channel' for every authorized inbound message from a non-Telegram channel. See docs/operations/ingress-notify.md.",
+      "enabled": false,
+      "channel": "telegram",
+      "chat_id": "",
+      "preview_runes": 200,
+      "dedup_seconds": 60,
+      "queue_size": 32,
+      "exclude_channels": []
+    }
   }
 }

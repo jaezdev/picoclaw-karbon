@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -103,6 +104,7 @@ type Manager struct {
 	streamActive              sync.Map          // streamSuppressionKey → true (set when streamer.Finalize sent the message)
 	streamAuxiliaryTombstones sync.Map          // streamSuppressionKey → time.Time (drops late auxiliary messages after stream final)
 	channelHashes             map[string]string // channel name → config hash
+	ingressNotifier           atomic.Pointer[IngressNotifier]
 }
 
 type mediaStoreSetter interface {
@@ -132,6 +134,12 @@ func (m *Manager) SetInboundHandler(handler InboundHandler) {
 			setter.SetInboundHandler(handler)
 		}
 	}
+}
+
+// SetIngressNotifier replaces the notifier fed by authorized inbound messages.
+// Passing nil disables notices. The previous notifier is not stopped.
+func (m *Manager) SetIngressNotifier(n *IngressNotifier) {
+	m.ingressNotifier.Store(n)
 }
 
 // ChannelLifecyclePayload describes channel lifecycle runtime events.
@@ -384,6 +392,12 @@ func (m *Manager) RecordReactionUndo(channel, chatID string, undo func()) {
 // preSend handles typing stop, reaction undo, and placeholder editing before sending a message.
 // Returns the delivered message IDs and true when delivery completed before a normal Send.
 func (m *Manager) preSend(ctx context.Context, name string, msg bus.OutboundMessage, ch Channel) ([]string, bool) {
+	// Ingress notices are standalone: they must not stop typing, undo reactions,
+	// consume placeholders or be suppressed by a stream on the same chat.
+	if IsIngressNotice(msg) {
+		return nil, false
+	}
+
 	chatID := outboundMessageChatID(msg)
 	key := name + ":" + chatID
 	streamKey := streamSuppressionKey(name, chatID, msg.SessionKey)
@@ -1012,6 +1026,11 @@ func (m *Manager) initChannel(typeName, channelName string) {
 		// Inject MediaStore if channel supports it
 		if setter, ok := ch.(interface{ SetInboundHandler(handler InboundHandler) }); ok {
 			setter.SetInboundHandler(m.inboundHandler)
+		}
+		if setter, ok := ch.(interface{ SetIngressHook(hook IngressHook) }); ok {
+			setter.SetIngressHook(func(msg bus.InboundMessage) {
+				m.ingressNotifier.Load().Notify(typeName, msg)
+			})
 		}
 		if m.mediaStore != nil {
 			if setter, ok := ch.(mediaStoreSetter); ok {

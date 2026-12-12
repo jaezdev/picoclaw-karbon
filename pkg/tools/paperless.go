@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 
+	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/paperless"
 	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
 )
@@ -33,7 +34,7 @@ func (t *PaperlessTool) Name() string {
 
 func (t *PaperlessTool) Description() string {
 	if t.status {
-		return "Check a Paperless archival job. Set retry=true to retry a failed job after resolving its cause. Queued and processing are not confirmation of a saved document."
+		return "Check a Paperless archival job. In a private Telegram chat omit job_id to recall the latest archived or pending attachments from that chat, including earlier sessions. Set retry=true to retry a failed job after resolving its cause. Queued and processing are not confirmation of a saved document."
 	}
 	return "Queue a local PDF or raster image for Paperless archival when requested. Incoming chat attachments are already queued automatically; do not upload them again. Returns job_id; use paperless_status to confirm processing completed."
 }
@@ -46,7 +47,6 @@ func (t *PaperlessTool) Parameters() map[string]any {
 				"job_id": map[string]any{"type": "string"},
 				"retry":  map[string]any{"type": "boolean"},
 			},
-			"required": []string{"job_id"},
 		}
 	}
 	return map[string]any{
@@ -64,7 +64,20 @@ func (t *PaperlessTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	var err error
 	if t.status {
 		id, _ := args["job_id"].(string)
-		if retry, _ := args["retry"].(bool); retry {
+		retry, _ := args["retry"].(bool)
+		if id == "" && !retry {
+			chat := ToolChatID(ctx)
+			origin := bus.InboundContext{Channel: ToolChannel(ctx), ChatID: chat, SenderID: chat, ChatType: "direct"}
+			if scope := ToolSessionScope(ctx); scope != nil {
+				origin.Account = scope.Account
+			}
+			data := t.service.TelegramAttachments(origin)
+			if data == "" {
+				return ErrorResult("No matching private Telegram attachment. Supply a job_id to check a specific job.")
+			}
+			return NewToolResult(data)
+		}
+		if retry {
 			j, err = t.service.Retry(id)
 		} else {
 			j, err = t.service.Status(id)

@@ -12,6 +12,10 @@ import (
 )
 
 func (al *AgentLoop) SetPaperless(s *paperless.Service) {
+	al.paperless.Store(s)
+	if s == nil {
+		return
+	}
 	cfg := al.GetConfig()
 	registry := al.GetRegistry()
 	for _, id := range registry.ListAgentIDs() {

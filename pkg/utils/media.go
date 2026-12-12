@@ -64,6 +64,8 @@ func SanitizeFilename(filename string) string {
 
 // DownloadOptions holds optional parameters for downloading files
 type DownloadOptions struct {
+	// SensitiveURL suppresses credentials embedded in URLs and HTTP error strings.
+	SensitiveURL        bool
 	Timeout             time.Duration
 	ExtraHeaders        map[string]string
 	LoggerPrefix        string
@@ -82,6 +84,16 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 		opts.LoggerPrefix = "utils"
 	}
 
+	logURL := urlStr
+	if opts.SensitiveURL {
+		logURL = "[redacted]"
+	}
+	requestError := func(err error) string {
+		if opts.SensitiveURL {
+			return fmt.Sprintf("%T", err)
+		}
+		return err.Error()
+	}
 	mediaDir := media.TempDir()
 	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
 		logger.ErrorCF(opts.LoggerPrefix, "Failed to create media directory", map[string]any{
@@ -100,8 +112,8 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 		validateErr := ValidateSafeHTTPURL(urlStr, nil, nil)
 		if validateErr != nil {
 			logger.ErrorCF(opts.LoggerPrefix, "Blocked unsafe download URL", map[string]any{
-				"error": validateErr.Error(),
-				"url":   urlStr,
+				"error": requestError(validateErr),
+				"url":   logURL,
 			})
 			return ""
 		}
@@ -136,7 +148,7 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 	req, err := http.NewRequest(http.MethodGet, urlStr, nil)
 	if err != nil {
 		logger.ErrorCF(opts.LoggerPrefix, "Failed to create download request", map[string]any{
-			"error": err.Error(),
+			"error": requestError(err),
 		})
 		return ""
 	}
@@ -152,8 +164,8 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 	resp, err := client.Do(req)
 	if err != nil {
 		logger.ErrorCF(opts.LoggerPrefix, "Failed to download file", map[string]any{
-			"error": err.Error(),
-			"url":   urlStr,
+			"error": requestError(err),
+			"url":   logURL,
 		})
 		return ""
 	}
@@ -162,7 +174,7 @@ func DownloadFile(urlStr, filename string, opts DownloadOptions) string {
 	if resp.StatusCode != http.StatusOK {
 		logger.ErrorCF(opts.LoggerPrefix, "File download returned non-200 status", map[string]any{
 			"status": resp.StatusCode,
-			"url":    urlStr,
+			"url":    logURL,
 		})
 		return ""
 	}

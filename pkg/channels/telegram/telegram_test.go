@@ -1749,3 +1749,66 @@ func testMediaGroupMessage(mediaGroupID string) telego.Message {
 		MediaGroupID: mediaGroupID,
 	}
 }
+
+func TestSend_IngressNoticeIsPlainTextWithoutTouchingToolFeedback(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return successResponseWithMessageID(t, 77), nil
+		},
+	}
+	ch := newTestChannel(t, caller)
+	ch.tgCfg.UseMarkdownV2 = true
+	// A tracked tool-feedback message in the same chat must not be edited/finalized by the notice.
+	ch.RecordToolFeedbackMessage("123456789", "55", "working…")
+
+	content := "Mensaje externo recibido\nMensaje: *bold* <b>x</b> ＠alejandro https://example.com"
+	notice := bus.OutboundMessage{
+		Channel: "telegram",
+		ChatID:  "123456789",
+		Context: bus.NewOutboundContext("telegram", "123456789", "123"),
+		Content: content,
+	}
+	notice.ReplyToMessageID = "123"
+	notice.Context.Raw = map[string]string{
+		"message_kind":        channels.MessageKindIngressNotice,
+		channels.RawPlainText: "true",
+	}
+
+	ids, err := ch.Send(context.Background(), notice)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"77"}, ids)
+	require.Len(t, caller.calls, 1, "exactly one sendMessage, no editMessageText")
+	assert.Contains(t, caller.calls[0].URL, "sendMessage")
+
+	var params struct {
+		ChatID             int64          `json:"chat_id"`
+		Text               string         `json:"text"`
+		ParseMode          string         `json:"parse_mode"`
+		LinkPreviewOptions map[string]any `json:"link_preview_options"`
+		ReplyParameters    map[string]any `json:"reply_parameters"`
+	}
+	require.NoError(t, json.Unmarshal(caller.calls[0].Data.BodyRaw, &params))
+	assert.Equal(t, int64(123456789), params.ChatID)
+	assert.Equal(t, content, params.Text, "content must be sent verbatim")
+	assert.Empty(t, params.ParseMode, "no markdown/HTML parsing")
+	assert.Equal(t, true, params.LinkPreviewOptions["is_disabled"])
+	assert.Empty(t, params.ReplyParameters, "notices never reply")
+}
+
+func TestSend_IngressNoticeFailureIsTemporaryError(t *testing.T) {
+	caller := &stubCaller{
+		callFn: func(ctx context.Context, url string, data *ta.RequestData) (*ta.Response, error) {
+			return nil, errors.New("boom")
+		},
+	}
+	ch := newTestChannel(t, caller)
+	notice := bus.OutboundMessage{
+		ChatID:  "123456789",
+		Context: bus.NewOutboundContext("telegram", "123456789", ""),
+		Content: "Mensaje externo recibido",
+	}
+	notice.Context.Raw = map[string]string{"message_kind": channels.MessageKindIngressNotice}
+	_, err := ch.Send(context.Background(), notice)
+	require.ErrorIs(t, err, channels.ErrTemporary)
+	require.Len(t, caller.calls, 1, "no markdown fallback retry inside Send")
+}

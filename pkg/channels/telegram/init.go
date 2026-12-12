@@ -19,7 +19,12 @@ func init() {
 			if !ok {
 				return nil, channels.ErrSendFailed
 			}
-			return NewTelegramChannel(bc, c, b)
+			channel, err := NewTelegramChannel(bc, c, b)
+			if err != nil {
+				return nil, err
+			}
+			channel.workspace = cfg.WorkspacePath()
+			return channel, nil
 		},
 	)
 }

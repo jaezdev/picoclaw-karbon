@@ -95,6 +95,35 @@ type BaseChannel struct {
 	placeholderRecorder PlaceholderRecorder
 	owner               Channel // the concrete channel that embeds this BaseChannel
 	reasoningChannelID  string
+	ingressHook         atomic.Pointer[ingressHookHolder]
+}
+
+// IngressHook observes each authorized inbound message. It must not block.
+type (
+	IngressHook       func(bus.InboundMessage)
+	ingressHookHolder struct{ hook IngressHook }
+)
+
+// SetIngressHook installs (or, with nil, removes) the authorized-ingress observer.
+func (c *BaseChannel) SetIngressHook(hook IngressHook) {
+	if hook == nil {
+		c.ingressHook.Store(nil)
+		return
+	}
+	c.ingressHook.Store(&ingressHookHolder{hook: hook})
+}
+
+func (c *BaseChannel) notifyIngress(msg bus.InboundMessage) {
+	h := c.ingressHook.Load()
+	if h == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			logger.ErrorCF("channels", "Ingress hook panicked", map[string]any{"channel": c.name})
+		}
+	}()
+	h.hook(msg)
 }
 
 // InboundHandler runs after sender authorization, before agent processing.
@@ -326,6 +355,9 @@ func (c *BaseChannel) HandleMessageWithContext(
 		MediaScope: scope,
 	}
 	msg = bus.NormalizeInboundMessage(msg)
+	// Runs after sender authorization and before the Paperless handler can
+	// alter the content; observation only, never affects routing.
+	c.notifyIngress(msg)
 	if h := c.inboundHandler.Load(); h != nil {
 		if err := h.handler(ctx, msg); err != nil {
 			logger.ErrorCF(

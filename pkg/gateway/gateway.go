@@ -67,6 +67,7 @@ const (
 
 type services struct {
 	Paperless        *paperless.Service
+	IngressNotifier  *channels.IngressNotifier
 	CronService      *cron.CronService
 	HeartbeatService *heartbeat.HeartbeatService
 	MediaStore       media.MediaStore
@@ -81,6 +82,7 @@ type services struct {
 
 func setupPaperless(cfg *config.Config, al *agent.AgentLoop, s *services) error {
 	if !cfg.Tools.Paperless.Enabled {
+		al.SetPaperless(nil)
 		return nil
 	}
 	p, err := paperless.New(
@@ -100,6 +102,50 @@ func setupPaperless(cfg *config.Config, al *agent.AgentLoop, s *services) error 
 	al.SetPaperless(p)
 	fmt.Println("✓ Paperless document archival initialized")
 	return nil
+}
+
+// effectiveIngressNotify returns the ingress notification settings: the
+// ingress_notify.json sidecar in the PicoClaw home when present (it fully
+// replaces gateway.ingress_notify), otherwise the config.json block. An
+// invalid sidecar fails closed (feature disabled) rather than aborting startup.
+func effectiveIngressNotify(cfg *config.Config) config.IngressNotifyConfig {
+	sidecar, found, err := config.LoadIngressNotifySidecar(config.GetHome())
+	if err != nil {
+		logger.ErrorCF("gateway", "Ignoring invalid ingress_notify.json; ingress notifications disabled",
+			map[string]any{"error": err.Error()})
+		return config.IngressNotifyConfig{}
+	}
+	if found {
+		return sidecar
+	}
+	return cfg.Gateway.IngressNotify
+}
+
+// setupIngressNotify (re)creates the opt-in ingress notifier from the effective
+// settings and hands it to the channel manager. It is a no-op that also retires
+// any previous notifier when the feature is disabled.
+func setupIngressNotify(cfg *config.Config, msgBus *bus.MessageBus, s *services) {
+	settings := effectiveIngressNotify(cfg)
+	next := channels.NewIngressNotifier(settings, msgBus)
+	next.Start()
+	prev := s.IngressNotifier
+	s.IngressNotifier = next
+	if s.ChannelManager != nil {
+		s.ChannelManager.SetIngressNotifier(next)
+	}
+	prev.Stop()
+	if next != nil {
+		n := settings.Normalized()
+		logger.InfoCF("gateway", "Ingress notifications enabled", map[string]any{
+			"channel":          n.Channel,
+			"chat_id":          n.ChatID,
+			"preview_runes":    n.PreviewRunes,
+			"dedup_seconds":    n.DedupSeconds,
+			"queue_size":       n.QueueSize,
+			"exclude_channels": n.ExcludeChannels,
+		})
+		fmt.Println("✓ Ingress notifications enabled")
+	}
 }
 
 func paperlessHandler(s *services) channels.InboundHandler {
@@ -501,6 +547,8 @@ func setupAndStartServices(
 		return nil, fmt.Errorf("error creating channel manager: %w", err)
 	}
 
+	setupIngressNotify(cfg, msgBus, runningServices)
+
 	agentLoop.SetChannelManager(runningServices.ChannelManager)
 	agentLoop.SetMediaStore(runningServices.MediaStore)
 
@@ -591,6 +639,13 @@ func stopAndCleanupServices(runningServices *services, shutdownTimeout time.Dura
 	}
 	if runningServices.CronService != nil {
 		runningServices.CronService.Stop()
+	}
+	if runningServices.IngressNotifier != nil {
+		if runningServices.ChannelManager != nil {
+			runningServices.ChannelManager.SetIngressNotifier(nil)
+		}
+		runningServices.IngressNotifier.Stop()
+		runningServices.IngressNotifier = nil
 	}
 	if runningServices.Paperless != nil {
 		if runningServices.ChannelManager != nil {
@@ -755,6 +810,8 @@ func restartServices(
 		runningServices.ChannelManager.SetInboundHandler(paperlessHandler(runningServices))
 	}
 	al.SetMediaStore(runningServices.MediaStore)
+
+	setupIngressNotify(cfg, msgBus, runningServices)
 
 	al.SetChannelManager(runningServices.ChannelManager)
 
