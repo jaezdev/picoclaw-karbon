@@ -1,0 +1,4 @@
+# Also requires SQLite FTS5, poppler-utils, tesseract and eng + spa dictionaries
+defusedxml==0.7.1
+pillow==13.0.0
+python-calamine==0.10.0

@@ -561,6 +561,7 @@ toolLoop:
 			ts.opts.Dispatch.MessageID(),
 			ts.opts.Dispatch.ReplyToMessageID(),
 		)
+		execCtx = tools.WithInboxSender(execCtx, ts.opts.Dispatch.SenderID())
 		execCtx = tools.WithToolSessionContext(
 			execCtx,
 			ts.agent.ID,

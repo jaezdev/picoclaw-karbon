@@ -1,0 +1,14 @@
+[Unit]
+Description=Handle a verified Paperless request for PicoClaw
+After=user@@UID@.service
+
+[Service]
+User=@USER@
+Environment=XDG_RUNTIME_DIR=/run/user/@UID@
+WorkingDirectory=/tmp
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/picoclaw-paperless/bridge.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=45
+UMask=0077

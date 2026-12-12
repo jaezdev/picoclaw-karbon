@@ -1,0 +1,13 @@
+[Unit]
+Description=PicoClaw verified Paperless uploads
+
+[Socket]
+ListenStream=/run/picoclaw-paperless.sock
+SocketUser=picoclaw
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

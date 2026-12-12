@@ -151,6 +151,9 @@ func NewAgentInstance(
 	}
 	if cfg.Tools.IsToolEnabled("list_dir") {
 		toolsRegistry.Register(tools.NewListDirTool(workspace, readRestrict, allowReadPaths))
+		if helpers := os.Getenv("PICOCLAW_INBOX_TOOLS"); helpers != "" {
+			toolsRegistry.Register(&tools.InboxTool{Workspace: workspace, Helpers: helpers})
+		}
 	}
 	if cfg.Tools.IsToolEnabled("exec") {
 		execTool, err := tools.NewExecToolWithConfig(workspace, restrict, cfg, allowReadPaths)

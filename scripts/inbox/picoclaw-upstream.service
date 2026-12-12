@@ -1,0 +1,10 @@
+[Unit]
+Description=Compare public PicoClaw main branches for pending upstream patches
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/picoclaw-check-upstream
+TimeoutStartSec=10min
+NoNewPrivileges=yes
+UMask=0077
+Nice=10

@@ -19,10 +19,19 @@ type PaperlessTool struct {
 }
 
 func NewPaperlessTools(s *paperless.Service, workspace string, restrict bool, allow []*regexp.Regexp) []Tool {
-	return []Tool{
+	tools := []Tool{
 		&PaperlessTool{service: s, workspace: workspace, restrict: restrict, allowPaths: allow},
 		&PaperlessTool{service: s, status: true},
 	}
+	if paperless.ArchiveAvailable() {
+		tools = append(tools,
+			&paperlessArchiveTool{s, "search", "Search the latest 1000 verified Paperless uploads from this private Telegram chat. Returns up to 20 recent matches."},
+			&paperlessArchiveTool{s, "retrieve", "Read a verified Paperless document's OCR text, metadata and link in this private Telegram chat. Continue with next_offset if present."},
+			&paperlessArchiveTool{s, "classify", "Only on explicit user request, set the document type of a verified Telegram upload. Creates the private type if needed."},
+			&paperlessArchiveTool{s, "tag", "Only on explicit user request, add one tag to a verified Telegram upload without removing other tags. Creates the private tag if needed."},
+		)
+	}
+	return tools
 }
 
 func (t *PaperlessTool) Name() string {

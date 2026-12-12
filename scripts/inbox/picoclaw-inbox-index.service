@@ -1,0 +1,23 @@
+[Unit]
+Description=Refresh private PicoClaw Telegram document indexes
+RequiresMountsFor=/var/lib/picoclaw/.picoclaw/workspace/inbox
+
+[Service]
+Type=oneshot
+User=picoclaw
+Group=picoclaw
+UMask=0077
+StateDirectory=picoclaw-inbox-index
+StateDirectoryMode=0700
+ExecStart=/opt/picoclaw/inbox-tools/venv/bin/python -I /opt/picoclaw/inbox-tools/index_inbox.py /var/lib/picoclaw/.picoclaw/workspace/inbox /var/lib/picoclaw-inbox-index
+TimeoutStartSec=105
+Nice=10
+MemoryMax=1G
+TasksMax=32
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/picoclaw/.picoclaw/workspace/inbox
