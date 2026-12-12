@@ -123,7 +123,9 @@ func TestCaptureSurvivesCleanupRestartAndRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.step(context.Background())
+	s.receipts(context.Background())
 	s.step(context.Background())
+	s.receipts(context.Background())
 	if uploads != 1 || receipts != 0 {
 		t.Fatalf("uploads %d receipts %d", uploads, receipts)
 	}
@@ -133,7 +135,9 @@ func TestCaptureSurvivesCleanupRestartAndRedelivery(t *testing.T) {
 	}
 	rejectReceipt = false
 	s.step(context.Background())
+	s.receipts(context.Background())
 	s.step(context.Background())
+	s.receipts(context.Background())
 	if receipts != 1 {
 		t.Fatalf("receipts: %d", receipts)
 	}
@@ -150,6 +154,7 @@ func TestCaptureSurvivesCleanupRestartAndRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.step(context.Background())
+	s.receipts(context.Background())
 	if uploads != 1 || receipts != 1 {
 		t.Fatalf("redelivery duplicated upload/receipt: %d/%d", uploads, receipts)
 	}
@@ -257,6 +262,61 @@ func TestInlineImageAndUnsupportedImage(t *testing.T) {
 		}
 		if st.Mode().Perm() != 0o700 {
 			t.Fatal("queue permissions")
+		}
+	}
+}
+
+func TestBlockedReceiptDoesNotBlockArchival(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			fmt.Fprint(w, `"task"`)
+			return
+		}
+		fmt.Fprint(w, `{"results":[{"status":"success","related_document_ids":[42]}]}`)
+	}))
+	defer server.Close()
+	blocked := make(chan struct{})
+	cfg := testConfig(t, server.URL)
+	s, err := New(cfg, nil, func(ctx context.Context, _ bus.OutboundMessage) error {
+		close(blocked)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A bad image has an immediate failure receipt, independent of the next PDF.
+	bad := filepath.Join(t.TempDir(), "broken.jpg")
+	if err = os.WriteFile(bad, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Capture(t.Context(), bus.InboundMessage{Context: bus.InboundContext{Channel: "telegram", ChatID: "123", MessageID: "1"}, Media: []string{bad}}); err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+	defer s.Stop()
+	select {
+	case <-blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("receipt sender did not start")
+	}
+	job, err := s.EnqueuePath(pdf(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(10 * time.Second)
+	for {
+		current, err := s.Status(job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Status == "success" && current.DocumentID == 42 {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("archival stalled at %s", current.Status)
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }

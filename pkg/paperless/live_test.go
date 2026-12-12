@@ -90,6 +90,7 @@ func TestLivePaperless(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Minute)
 	for time.Now().Before(deadline) {
 		s.step(context.Background())
+		s.receipts(context.Background())
 		all := len(s.jobs) == 3
 		for _, j := range s.jobs {
 			if j.Status == "failed" {

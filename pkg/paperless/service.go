@@ -54,6 +54,7 @@ type batch struct {
 	Context         bus.InboundContext `json:"context"`
 	Items           []item             `json:"items"`
 	Notified        bool               `json:"notified"`
+	revision        uint64             // Changes if a failed job is retried during receipt delivery.
 	PendingNotified bool               `json:"pending_notified"`
 	Created         time.Time          `json:"created"`
 }
@@ -69,7 +70,7 @@ type Service struct {
 	batches map[string]batch
 	notify  Notify
 	cancel  context.CancelFunc
-	done    chan struct{}
+	workers sync.WaitGroup
 }
 
 func New(cfg config.PaperlessConfig, store media.MediaStore, notify Notify) (*Service, error) {
@@ -100,7 +101,7 @@ func New(cfg config.PaperlessConfig, store media.MediaStore, notify Notify) (*Se
 		notify:  notify,
 		jobs:    map[string]Job{},
 		batches: map[string]batch{},
-		done:    make(chan struct{}),
+
 		client: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("Paperless redirects are not allowed")
 		}},
@@ -424,6 +425,7 @@ func (s *Service) Retry(id string) (Job, error) {
 		for _, it := range b.Items {
 			if it.JobID == id {
 				b.Notified = false
+				b.revision++
 				_ = s.saveBatch(b)
 				break
 			}
@@ -435,25 +437,31 @@ func (s *Service) Retry(id string) (Job, error) {
 func (s *Service) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	go func() {
-		defer close(s.done)
-		t := time.NewTicker(2 * time.Second)
-		defer t.Stop()
-		for {
-			s.step(ctx)
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			}
+	// Telegram may impose a long cooldown. Keep a single receipt sender
+	// for ordering, independent of the upload and polling worker.
+	s.workers.Go(func() { runWorker(ctx, s.step) })
+	if s.notify != nil {
+		s.workers.Go(func() { runWorker(ctx, s.receipts) })
+	}
+}
+
+func runWorker(ctx context.Context, work func(context.Context)) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		work(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
-	}()
+	}
 }
 
 func (s *Service) Stop() {
 	if s.cancel != nil {
 		s.cancel()
-		<-s.done
+		s.workers.Wait()
 	}
 }
 
@@ -530,7 +538,6 @@ func (s *Service) step(ctx context.Context) {
 			_ = os.Remove(j.Blob)
 		}
 	}
-	s.receipts(ctx)
 }
 
 type apiError struct {
@@ -728,6 +735,9 @@ func (s *Service) receipts(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	for _, b := range batches {
+		if ctx.Err() != nil {
+			return
+		}
 		complete := true
 		lines := []string{"Paperless:"}
 		for _, it := range b.Items {
@@ -771,9 +781,11 @@ func (s *Service) receipts(ctx context.Context) {
 		)
 		if err == nil {
 			s.mu.Lock()
-			b.Notified = complete
-			b.PendingNotified = !complete
-			_ = s.saveBatch(b)
+			if s.batches[b.ID].revision == b.revision {
+				b.Notified = complete
+				b.PendingNotified = !complete
+				_ = s.saveBatch(b)
+			}
 			s.mu.Unlock()
 		}
 	}
